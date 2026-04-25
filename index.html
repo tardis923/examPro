@@ -55,7 +55,6 @@
   border-left: 3px solid #ec4899 !important;
   background-color: #fdf2f8;
 }
-
 .remove-special-btn {
   background-color: #ec4899;
   color: white;
@@ -66,7 +65,6 @@
   opacity: 0.8;
   transition: opacity 0.2s;
 }
-
 .remove-special-btn:hover {
   opacity: 1;
 }
@@ -316,15 +314,17 @@ const Utils = {
     return t1.start < t2.end && t1.end > t2.start;
   },
   
-  // 增强版冲突检查：检查时间重叠
-  isTeacherBusy(teacherName, date, time) {
-    return GRADE_LIST.some(g =>
-      Store.gradeData[g].arrangements.some(a =>
-        a.date === date && 
-        a.teachers.includes(teacherName) && 
-        this.isTimeOverlap(a.time, time)  // 使用时间重叠检查替代精确匹配
-      )
-    );
+  // 增强版冲突检查：检查时间重叠，支持排除特定安排（用于自动编排时的自我排除）
+  isTeacherBusy(teacherName, date, time, excludeArr = null) {
+    for (let g of GRADE_LIST) {
+      for (let a of Store.gradeData[g].arrangements) {
+        if (excludeArr && a.date === excludeArr.date && a.time === excludeArr.time && a.room == excludeArr.room && a.grade === excludeArr.grade) continue;
+        if (a.date === date && a.teachers.includes(teacherName) && this.isTimeOverlap(a.time, time)) {
+          return true;
+        }
+      }
+    }
+    return false;
   },
   
   findArrangement(grade, date, time, room) {
@@ -606,7 +606,7 @@ const Utils = {
         html += `<td colspan="${colSpan}" style="border:1px solid #ccc;padding:8px;" class="table-header-bg">${Utils.formatDateWithWeekday(d)}</td>`;
       });
       
-      html += `</tr><tr class="text-xs text-center"><td style="border:1px solid #ccc;padding:6px;" class="table-subheader-bg"></td>`;
+      html += `<tr><tr class="text-xs text-center"><td style="border:1px solid #ccc;padding:6px;" class="table-subheader-bg"></td>`;
       
       dates.forEach(d => {
         const items = dateMap[d] || [];
@@ -618,7 +618,7 @@ const Utils = {
         }
       });
       
-      html += `</tr>`;
+      html += `<tr>`;
       
       for (let r = 1; r <= rooms; r++) {
         html += `<tr class="text-center"><td style="border:1px solid #ccc;padding:8px;font-weight:bold;" class="table-subheader-bg">${r}</td>`;
@@ -766,7 +766,7 @@ const Utils = {
         
         const div = document.createElement('div');
         
-        // 特殊教师使用不同的样式
+        // 特殊教师使用不同的样式，且允许拖拽
         if (item.isSpecial) {
           div.className = 'border p-1 my-1 rounded text-xs flex justify-between cursor-move bg-pink-50 border-pink-300';
           div.innerHTML = `<span class="text-pink-700 font-medium">${item.name}</span><span>${gradeStr}<span class="text-pink-600 font-medium">★${item.count}</span></span>`;
@@ -978,7 +978,30 @@ const DragDropManager = {
     if (sourceType === 'slotName' && dragSource) {
       this.handleMoveBetweenCells(dragSource, {targetGrade, targetDate, targetTime, targetRoom});
     } else if (sourceType === 'rightPanel' && teacherName) {
-      this.handleAddFromPanel(teacherName, {targetGrade, targetDate, targetTime, targetRoom});
+      // 修复：允许替换已有教师，但需检查冲突
+      const targetArr = targetGd.arrangements.find(a => 
+        a.date === targetDate && a.time === targetTime && a.room == targetRoom
+      );
+      
+      // 检查新教师是否在该时段有其他安排（排除目标单元格本身）
+      if (Utils.isTeacherBusy(teacherName, targetDate, targetTime, 
+          targetArr ? {date:targetDate, time:targetTime, room:targetRoom, grade:targetGrade} : null)) {
+        alert(`教师【${teacherName}】此时段已有安排！`);
+        return;
+      }
+      
+      if (targetArr && targetArr.teachers.length > 0) {
+        // 已有教师，执行替换
+        targetArr.teachers = [teacherName];
+      } else {
+        // 空单元格，直接添加
+        if (!targetArr) {
+          const newArr = { date: targetDate, time: targetTime, room: parseInt(targetRoom), teachers: [teacherName] };
+          targetGd.arrangements.push(newArr);
+        } else {
+          targetArr.teachers = [teacherName];
+        }
+      }
     }
     
     UIRenderer.renderAllTables();
@@ -1123,52 +1146,6 @@ const DragDropManager = {
     }
   },
   
-handleAddFromPanel(teacherName, target) {
-  // 修复的冲突检查逻辑：检查教师在所有年级、所有考场是否有同一时间段或有重叠时间的安排
-  const hasConflict = GRADE_LIST.some(g => {
-    return Store.gradeData[g].arrangements.some(a => {
-      // 检查是否是同一天
-      if (a.date === target.targetDate) {
-        // 检查时间是否重叠
-        if (Utils.isTimeOverlap(a.time, target.targetTime)) {
-          // 只有当教师在目标单元格已经有安排时才排除冲突检查
-          const isTargetCell = (g === target.targetGrade && a.room == target.targetRoom);
-          // 如果教师在这个考场已经有安排，这不算冲突（替换自身）
-          if (isTargetCell && a.teachers.includes(teacherName)) {
-            return false;
-          }
-          // 如果教师在同一个时间段的任何其他考场有安排，都算冲突
-          return a.teachers.includes(teacherName);
-        }
-      }
-      return false;
-    });
-  });
-  
-  if (hasConflict) {
-    alert(`教师【${teacherName}】此时段已有安排！`);
-    return;
-  }
-    
-    const targetGd = Store.gradeData[target.targetGrade];
-    let targetArr = targetGd.arrangements.find(a => 
-      a.date === target.targetDate && a.time === target.targetTime && a.room == target.targetRoom
-    );
-    
-    if (targetArr && targetArr.teachers.length > 0) {
-      // 每个考场只安排1位教师，所以直接替换
-      targetArr.teachers = [teacherName];
-    } else {
-      targetArr = { 
-        date: target.targetDate, 
-        time: target.targetTime, 
-        room: parseInt(target.targetRoom), 
-        teachers: [teacherName] 
-      };
-      targetGd.arrangements.push(targetArr);
-    }
-  },
-  
   handleTeacherDragStart(e, element) {
     dragSource = {
       grade: element.dataset.grade,
@@ -1305,6 +1282,7 @@ const ExamArranger = {
         for (let slot of availableSlots) {
           if (arrangedCount >= targetCount) break;
           if (!teacherGrades.includes(slot.grade)) continue;
+          // 使用修复后的 isTeacherBusy（不排除任何安排，因为自动编排时教师目前还没有任何安排，但如果有安排会正确检测）
           if (Utils.isTeacherBusy(teacher, date, slot.time)) continue;
           
           if (this.tryArrangeTeacher(teacher, slot)) {
@@ -2323,6 +2301,7 @@ bindHelpButton() {
 1. 从右侧教师总表拖拽教师到考场单元格
 2. 从考场单元格拖拽教师到其他考场（交换位置）
 3. 系统自动检测时间冲突，防止同一教师在同一时段有多个监考
+4. 从右侧拖拽到已有教师的考场时，会直接替换原教师（需检查时间冲突）
 
 ▶ 第四步：查看和导出
 1. 查看右侧教师总表，红色数字表示监考的年级（7=初一，8=初二...）
@@ -2377,6 +2356,7 @@ bindHelpButton() {
 • 从右侧总表拖拽教师到考场
 • 从考场拖拽教师到其他考场（交换位置）
 • 拖拽时高亮显示该教师的所有监考场次
+• 从右侧拖拽到已有教师的考场直接替换（需检查冲突）
 
 💡 数据管理：
 • 系统每30秒自动保存
@@ -2399,7 +2379,7 @@ bindHelpButton() {
 答：仅用于视觉标记，方便识别需要特别关注的教师。
 
 
-📅 最后更新：2026年4月14日
+📅 最后更新：2026年4月25日
 ✅ 祝您使用愉快！`;
 
     // 创建自定义模态框
@@ -2522,7 +2502,7 @@ createCustomHelpModal(content) {
     font-size: 13px;
     color: #6b7280;
   `;
-  quickTips.innerHTML = '💡 <strong>快捷操作</strong>：Ctrl+Enter快速添加教师 | 拖拽时按住Shift可跳过冲突检查（测试用）';
+  quickTips.innerHTML = '💡 <strong>快捷操作</strong>：Ctrl+Enter快速添加教师 | 拖拽替换：右侧教师拖到已有教师的考场直接替换';
   
   const closeActionBtn = document.createElement('button');
   closeActionBtn.textContent = '我已了解，开始使用';
